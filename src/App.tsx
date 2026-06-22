@@ -63,7 +63,18 @@ type SavedVideoRecord = {
   tracks: BacteriaTrack[];
   activeTrackId: string | null;
 };
+type BackupVideoRecord = Omit<SavedVideoRecord, "videoBlob"> & {
+  videoDataUrl: string;
+  videoType?: string;
+};
 
+type ProjectBackupFile = {
+  app: "bacteria-movement-tracker";
+  version: 1;
+  exportedAt: string;
+  project: Project;
+  videos: BackupVideoRecord[];
+};
 const COMPOSITION_WIDTH = 1920;
 const COMPOSITION_HEIGHT = 1080;
 
@@ -89,7 +100,50 @@ function formatAxisVelocity(valueMPerS: number) {
   if (valueMPerS === 0) return "0";
   return valueMPerS.toExponential(1);
 }
+function sanitizeFileName(value: string) {
+  return (
+    value
+      .replace(/[\\/:*?"<>|]+/g, "_")
+      .replace(/\s+/g, "_")
+      .trim() || "project"
+  );
+}
 
+function blobToDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(reader.error);
+
+    reader.readAsDataURL(blob);
+  });
+}
+
+function dataUrlToBlob(dataUrl: string): Blob {
+  const [header, base64Data] = dataUrl.split(",");
+  const mimeMatch = header.match(/data:(.*?);base64/);
+  const mimeType = mimeMatch?.[1] ?? "application/octet-stream";
+
+  const byteCharacters = atob(base64Data);
+  const byteArrays: Uint8Array[] = [];
+
+  const chunkSize = 512;
+
+  for (let offset = 0; offset < byteCharacters.length; offset += chunkSize) {
+    const slice = byteCharacters.slice(offset, offset + chunkSize);
+
+    const byteNumbers = new Array(slice.length);
+
+    for (let index = 0; index < slice.length; index++) {
+      byteNumbers[index] = slice.charCodeAt(index);
+    }
+
+    byteArrays.push(new Uint8Array(byteNumbers));
+  }
+
+  return new Blob(byteArrays, { type: mimeType });
+}
 function openDatabase(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
     const request = indexedDB.open(DB_NAME, DB_VERSION);
@@ -175,6 +229,7 @@ async function deleteVideoFromDb(videoId: string) {
 
 function App() {
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const backupInputRef = useRef<HTMLInputElement | null>(null);
 
   const [projects, setProjects] = useState<Project[]>([]);
   const [selectedProjectId, setSelectedProjectId] = useState<string>("");
@@ -685,6 +740,116 @@ function App() {
 
     await refreshSavedVideos(selectedProjectId);
   }
+  async function exportProjectBackup() {
+  if (!selectedProjectId || !selectedProject) {
+    setSaveStatus("Select a project first.");
+    return;
+  }
+
+  setSaveStatus("Preparing backup file...");
+
+  const videos = await getVideosByProjectFromDb(selectedProjectId);
+
+  const backupVideos: BackupVideoRecord[] = await Promise.all(
+    videos.map(async (video) => {
+      const { videoBlob, ...videoWithoutBlob } = video;
+
+      return {
+        ...videoWithoutBlob,
+        videoDataUrl: await blobToDataUrl(videoBlob),
+        videoType: videoBlob.type,
+      };
+    })
+  );
+
+  const backup: ProjectBackupFile = {
+    app: "bacteria-movement-tracker",
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    project: selectedProject,
+    videos: backupVideos,
+  };
+
+  const backupBlob = new Blob([JSON.stringify(backup, null, 2)], {
+    type: "application/json",
+  });
+
+  const url = URL.createObjectURL(backupBlob);
+
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `${sanitizeFileName(
+    selectedProject.name
+  )}_bacteria_tracker_backup.json`;
+  link.click();
+
+  URL.revokeObjectURL(url);
+
+  setSaveStatus(`Backup exported for project: ${selectedProject.name}`);
+}
+
+function openBackupImportWindow() {
+  backupInputRef.current?.click();
+}
+
+async function handleBackupImport(event: ChangeEvent<HTMLInputElement>) {
+  const file = event.target.files?.[0];
+
+  if (!file) return;
+
+  try {
+    setSaveStatus("Importing backup...");
+
+    const text = await file.text();
+    const backup = JSON.parse(text) as ProjectBackupFile;
+
+    if (
+      backup.app !== "bacteria-movement-tracker" ||
+      backup.version !== 1 ||
+      !backup.project ||
+      !Array.isArray(backup.videos)
+    ) {
+      setSaveStatus("Invalid backup file.");
+      return;
+    }
+
+    const importedProject: Project = {
+      id: createId(),
+      name: `${backup.project.name} imported`,
+      createdAt: new Date().toISOString(),
+    };
+
+    await saveProjectToDb(importedProject);
+
+    for (const backupVideo of backup.videos) {
+      const { videoDataUrl, videoType, ...videoWithoutDataUrl } = backupVideo;
+
+      const importedVideo: SavedVideoRecord = {
+        ...videoWithoutDataUrl,
+        id: createId(),
+        projectId: importedProject.id,
+        savedAt: backupVideo.savedAt ?? new Date().toISOString(),
+        videoBlob: dataUrlToBlob(videoDataUrl),
+      };
+
+      await saveVideoToDb(importedVideo);
+    }
+
+    await refreshProjects();
+
+    setSelectedProjectId(importedProject.id);
+    await refreshSavedVideos(importedProject.id);
+
+    setSaveStatus(
+      `Imported backup: ${importedProject.name} with ${backup.videos.length} saved videos.`
+    );
+  } catch (error) {
+    console.error(error);
+    setSaveStatus("Could not import backup. Please check the backup file.");
+  } finally {
+    event.target.value = "";
+  }
+}
 function renderSegmentVelocityGraph() {
   const chartWidth = 1000;
   const chartHeight = 360;
@@ -1041,6 +1206,23 @@ function renderSegmentVelocityGraph() {
               <span>Current video is not saved yet.</span>
             )}
           </div>
+          <div className="backup-box">
+  <button onClick={exportProjectBackup} disabled={!selectedProjectId}>
+    Export project backup
+  </button>
+
+  <button onClick={openBackupImportWindow}>Import backup</button>
+
+  <input
+    ref={backupInputRef}
+    type="file"
+    accept="application/json,.json"
+    onChange={handleBackupImport}
+    className="hidden-backup-input"
+  />
+
+  <span>Backup includes videos, tracks, alignment, and guide settings.</span>
+</div>
         </div>
 
         {saveStatus && <p className="save-status">{saveStatus}</p>}

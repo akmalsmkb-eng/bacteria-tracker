@@ -77,7 +77,8 @@ h3 {
 
 .project-create,
 .project-select,
-.save-current-box {
+.save-current-box,
+.backup-box {
   background: #111827;
   padding: 12px;
   border-radius: 10px;
@@ -568,4 +569,21 @@ button:disabled {
 }
 .velocity-chart .chart-line {
   fill: none !important;
+}
+.backup-box {
+  background: #111827;
+  padding: 12px;
+  border-radius: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.backup-box span {
+  color: #d1d5db;
+  font-size: 14px;
+}
+
+.hidden-backup-input {
+  display: none;
 }

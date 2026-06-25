@@ -1,5 +1,6 @@
-import { ChangeEvent, MouseEvent, useEffect, useRef, useState } from "react";
+import { ChangeEvent, MouseEvent as ReactMouseEvent, useEffect, useRef, useState } from "react";
 import "./App.css";
+
 
 type GuideOrientation = "vertical" | "horizontal";
 
@@ -126,7 +127,7 @@ function dataUrlToBlob(dataUrl: string): Blob {
   const mimeType = mimeMatch?.[1] ?? "application/octet-stream";
 
   const byteCharacters = atob(base64Data);
-  const byteArrays: Uint8Array[] = [];
+  const byteArrays: BlobPart[] = [];
 
   const chunkSize = 512;
 
@@ -226,8 +227,316 @@ async function deleteVideoFromDb(videoId: string) {
   await requestToPromise(store.delete(videoId));
   db.close();
 }
+const PROJECT_EXPORT_PIXEL_TO_MICROMETER = 20 / 100; // 100 px = 20 µm
 
+function calculateSegmentVelocitiesMPerS(points: TrackPoint[]) {
+  const velocities: number[] = [];
+
+  for (let index = 1; index < points.length; index++) {
+    const previousPoint = points[index - 1];
+    const currentPoint = points[index];
+
+    const dx = currentPoint.xPx - previousPoint.xPx;
+    const dy = currentPoint.yPx - previousPoint.yPx;
+
+    const distancePx = Math.sqrt(dx * dx + dy * dy);
+    const distanceUm = distancePx * PROJECT_EXPORT_PIXEL_TO_MICROMETER;
+
+    const timeDifference = currentPoint.time - previousPoint.time;
+
+    if (timeDifference > 0) {
+      const velocityUmPerS = distanceUm / timeDifference;
+      velocities.push(velocityUmPerS * 1e-6);
+    }
+  }
+
+  return velocities;
+}
+
+function calculateFinalAverageVelocityMPerS(points: TrackPoint[]) {
+  if (points.length < 2) return null;
+
+  const firstPoint = points[0];
+  const lastPoint = points[points.length - 1];
+
+  const dx = lastPoint.xPx - firstPoint.xPx;
+  const dy = lastPoint.yPx - firstPoint.yPx;
+
+  const distancePx = Math.sqrt(dx * dx + dy * dy);
+  const distanceUm = distancePx * PROJECT_EXPORT_PIXEL_TO_MICROMETER;
+
+  const timeDifference = lastPoint.time - firstPoint.time;
+
+  if (timeDifference <= 0) return null;
+
+  const velocityUmPerS = distanceUm / timeDifference;
+  return velocityUmPerS * 1e-6;
+}
+
+function calculateAverage(values: number[]) {
+  if (values.length === 0) return null;
+
+  return values.reduce((sum, value) => sum + value, 0) / values.length;
+}
+
+function calculateStdev(values: number[]) {
+  if (values.length < 2) return null;
+
+  const average = calculateAverage(values);
+  if (average === null) return null;
+
+  const variance =
+    values.reduce((sum, value) => sum + (value - average) ** 2, 0) /
+    (values.length - 1);
+
+  return Math.sqrt(variance);
+}
+
+function makeExcelHeaderCell(value: string) {
+  return {
+    value,
+    fontWeight: "bold" as const,
+    backgroundColor: "#E5E7EB",
+    align: "center" as const,
+  };
+}
+
+function makeExcelTextCell(value: string) {
+  return {
+    value,
+    type: String,
+  };
+}
+
+function makeExcelNumberCell(value: number | null) {
+  if (value === null || Number.isNaN(value)) {
+    return {
+      value: "",
+      type: String,
+    };
+  }
+
+  return {
+    value,
+    type: Number,
+    format: "0.000E+00",
+  };
+}
+
+function safeExportFileName(value: string) {
+  return (
+    value
+      .replace(/\./g, "")
+      .replace(/[\\/:*?"<>|]+/g, "_")
+      .replace(/\s+/g, "_")
+      .trim() || "project"
+  );
+}
+function escapeXml(value: string) {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function excelCellToXml(cell: any) {
+  if (!cell || cell.value === "" || cell.value === null || cell.value === undefined) {
+    return "<Cell/>";
+  }
+
+  const value = cell.value;
+  const isNumber = typeof value === "number";
+
+  const styleId =
+    cell.fontWeight === "bold" ? "Header" : isNumber ? "Number" : "Text";
+
+  return `
+    <Cell ss:StyleID="${styleId}">
+      <Data ss:Type="${isNumber ? "Number" : "String"}">${escapeXml(String(value))}</Data>
+    </Cell>
+  `;
+}
+
+function excelRowsToXml(rows: any[][]) {
+  return rows
+    .map((row) => {
+      if (row.length === 0) return "<Row/>";
+      return `<Row>${row.map(excelCellToXml).join("")}</Row>`;
+    })
+    .join("");
+}
+
+function makeExcelWorkbookXml(sheets: { name: string; rows: any[][] }[]) {
+  const worksheets = sheets
+    .map(
+      (sheet) => `
+        <Worksheet ss:Name="${escapeXml(sheet.name)}">
+          <Table>
+            ${excelRowsToXml(sheet.rows)}
+          </Table>
+        </Worksheet>
+      `
+    )
+    .join("");
+
+  return `<?xml version="1.0"?>
+<?mso-application progid="Excel.Sheet"?>
+<Workbook
+  xmlns="urn:schemas-microsoft-com:office:spreadsheet"
+  xmlns:o="urn:schemas-microsoft-com:office:office"
+  xmlns:x="urn:schemas-microsoft-com:office:excel"
+  xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet"
+  xmlns:html="http://www.w3.org/TR/REC-html40">
+
+  <Styles>
+    <Style ss:ID="Header">
+      <Font ss:Bold="1"/>
+      <Interior ss:Color="#E5E7EB" ss:Pattern="Solid"/>
+      <Alignment ss:Horizontal="Center"/>
+    </Style>
+
+    <Style ss:ID="Number">
+      <NumberFormat ss:Format="0.000E+00"/>
+    </Style>
+
+    <Style ss:ID="Text"/>
+  </Styles>
+
+  ${worksheets}
+</Workbook>`;
+}
 function App() {
+  async function exportProjectExcel() {
+  console.log("Export Project Excel clicked");
+
+  if (!selectedProjectId) {
+    setSaveStatus("Select a project first.");
+    return;
+  }
+
+  if (savedVideos.length === 0) {
+    setSaveStatus("No saved videos in this project to export.");
+    return;
+  }
+
+  const maxBacteriaCount = Math.max(
+    ...savedVideos.map((video) => video.tracks.length),
+    1
+  );
+
+  const bacteriaHeaders = Array.from(
+    { length: maxBacteriaCount },
+    (_, index) => String(index + 1)
+  );
+
+  const averageVelocityRows: any[][] = [
+    [
+      makeExcelHeaderCell("video"),
+      ...bacteriaHeaders.map((header) => makeExcelHeaderCell(header)),
+      makeExcelHeaderCell("average"),
+      makeExcelHeaderCell("stdev"),
+    ],
+  ];
+
+  savedVideos.forEach((video) => {
+    const velocityValues = video.tracks.map((track) =>
+      calculateFinalAverageVelocityMPerS(track.points)
+    );
+
+    const validVelocityValues = velocityValues.filter(
+      (value): value is number => value !== null
+    );
+
+    averageVelocityRows.push([
+      makeExcelTextCell(video.fileName),
+      ...Array.from({ length: maxBacteriaCount }, (_, index) =>
+        makeExcelNumberCell(velocityValues[index] ?? null)
+      ),
+      makeExcelNumberCell(calculateAverage(validVelocityValues)),
+      makeExcelNumberCell(calculateStdev(validVelocityValues)),
+    ]);
+  });
+
+  const segmentVelocityRows: any[][] = [];
+
+  savedVideos.forEach((video) => {
+    const segmentVelocityByTrack = video.tracks.map((track) =>
+      calculateSegmentVelocitiesMPerS(track.points)
+    );
+
+    const maxSegmentCount = Math.max(
+      ...segmentVelocityByTrack.map((velocities) => velocities.length),
+      0
+    );
+
+    segmentVelocityRows.push([
+      makeExcelHeaderCell("video"),
+      ...bacteriaHeaders.map((header) => makeExcelHeaderCell(header)),
+      makeExcelHeaderCell("average"),
+      makeExcelHeaderCell("stdev"),
+    ]);
+
+    for (let segmentIndex = 0; segmentIndex < maxSegmentCount; segmentIndex++) {
+      const segmentValues = Array.from(
+        { length: maxBacteriaCount },
+        (_, bacteriaIndex) =>
+          segmentVelocityByTrack[bacteriaIndex]?.[segmentIndex] ?? null
+      );
+
+      const validSegmentValues = segmentValues.filter(
+        (value): value is number => value !== null
+      );
+
+      segmentVelocityRows.push([
+        makeExcelTextCell(video.fileName),
+        ...segmentValues.map((value) => makeExcelNumberCell(value)),
+        makeExcelNumberCell(calculateAverage(validSegmentValues)),
+        makeExcelNumberCell(calculateStdev(validSegmentValues)),
+      ]);
+    }
+
+    segmentVelocityRows.push([]);
+  });
+
+  const projectName =
+    projects.find((project) => project.id === selectedProjectId)?.name ??
+    "project";
+
+  const fileName = `${safeExportFileName(
+    projectName
+  )}_project_velocity_summary.xlsx`;
+
+const workbookXml = makeExcelWorkbookXml([
+  {
+    name: "Average Velocity",
+    rows: averageVelocityRows,
+  },
+  {
+    name: "Segment Velocity",
+    rows: segmentVelocityRows,
+  },
+]);
+
+const excelBlob = new Blob([workbookXml], {
+  type: "application/vnd.ms-excel;charset=utf-8;",
+});
+
+const xlsFileName = fileName.replace(/\.xlsx$/i, ".xls");
+
+const url = URL.createObjectURL(excelBlob);
+
+const link = document.createElement("a");
+link.href = url;
+link.download = xlsFileName;
+document.body.appendChild(link);
+link.click();
+document.body.removeChild(link);
+
+URL.revokeObjectURL(url);
+
+setSaveStatus(`Project Excel exported: ${xlsFileName}`);
+}
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const backupInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -517,7 +826,7 @@ function App() {
     setSaveStatus("Unsaved tracking changes. Press Save / update current video.");
   }
 
-  function handleTrackingClick(event: MouseEvent<HTMLDivElement>) {
+  function handleTrackingClick(event: ReactMouseEvent<HTMLDivElement>) {
     if (!trackingEnabled) return;
     if (!videoRef.current) return;
     if (!activeTrackId) return;
@@ -1157,7 +1466,7 @@ function renderSegmentVelocityGraph() {
 
   return (
     <main className="app">
-      <h1>Bacteria Movement Tracker</h1>
+      <h1>Akmal Punya Tracker DEP</h1>
 
       <section className="library-panel">
         <h2>Project library</h2>
@@ -1176,7 +1485,7 @@ function renderSegmentVelocityGraph() {
 
             <button onClick={createProject}>Create project</button>
           </div>
-
+          
           <label className="project-select">
             Current project
             <select
@@ -1209,6 +1518,10 @@ function renderSegmentVelocityGraph() {
           <div className="backup-box">
   <button onClick={exportProjectBackup} disabled={!selectedProjectId}>
     Export project backup
+  </button>
+
+  <button onClick={exportProjectExcel} disabled={!selectedProjectId || savedVideos.length === 0}>
+    Export Project Excel
   </button>
 
   <button onClick={openBackupImportWindow}>Import backup</button>
@@ -1698,3 +2011,5 @@ function renderSegmentVelocityGraph() {
 }
 
 export default App;
+
+

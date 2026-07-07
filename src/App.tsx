@@ -676,18 +676,21 @@ async function exportCurrentVideoTrainingDataset() {
   savedVideos.find((savedVideo) => savedVideo.id === currentSavedVideoId)?.fileName ||
   "current_video";
 
-  for (const item of allPoints.slice(0, 5)) {
+  for (const item of allPoints) {
     const point = item.point;
 
     await seekVideoToTime(video, point.time);
 
     frameContext.drawImage(video, 0, 0, nativeWidth, nativeHeight);
 
-    const nativeX = (point.xPx * nativeWidth) / 1920;
-    const nativeY = (point.yPx * nativeHeight) / 1080;
+        const nativeX = (point.xPx * nativeWidth) / 1920;
+        const nativeY = (point.yPx * nativeHeight) / 1080;
 
-    const sourceX = Math.round(nativeX - cropSize / 2);
-    const sourceY = Math.round(nativeY - cropSize / 2);
+        const cropOffsetX = 0;
+        const cropOffsetY = 0;
+
+        const sourceX = Math.round(nativeX - cropSize / 2 + cropOffsetX);
+        const sourceY = Math.round(nativeY - cropSize / 2 + cropOffsetY);
 
     cropContext.clearRect(0, 0, cropSize, cropSize);
 

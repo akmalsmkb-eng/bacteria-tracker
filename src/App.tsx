@@ -83,6 +83,7 @@ const DB_NAME = "bacteria-tracker-db";
 const DB_VERSION = 1;
 const PROJECT_STORE = "projects";
 const VIDEO_STORE = "videos";
+const DELETE_PROJECT_PASSWORD = "950922";
 
 function createId() {
   return `${Date.now()}-${Math.random().toString(16).slice(2)}`;
@@ -406,6 +407,7 @@ function makeExcelWorkbookXml(sheets: { name: string; rows: any[][] }[]) {
   ${worksheets}
 </Workbook>`;
 }
+
 function App() {
   async function exportProjectExcel() {
   console.log("Export Project Excel clicked");
@@ -645,6 +647,63 @@ setSaveStatus(`Project Excel exported: ${xlsFileName}`);
     setNewProjectName("");
     setSaveStatus(`Created project: ${newProject.name}`);
   }
+
+  async function deleteSelectedProject() {
+  if (!selectedProjectId) {
+    setSaveStatus("Select a project first.");
+    return;
+  }
+
+  const projectToDelete = projects.find(
+    (project) => project.id === selectedProjectId
+  );
+
+  if (!projectToDelete) {
+    setSaveStatus("Selected project was not found.");
+    return;
+  }
+
+  const typedPassword = window.prompt(
+  `Enter the 6-digit delete password to delete project:\n\n${projectToDelete.name}`
+);
+
+if (typedPassword !== DELETE_PROJECT_PASSWORD) {
+  setSaveStatus("Wrong password. Project delete cancelled.");
+  return;
+}
+
+  try {
+    const projectIdToDelete = selectedProjectId;
+    const projectNameToDelete = projectToDelete.name;
+
+    // Delete all saved videos currently loaded under this project.
+    for (const video of savedVideos) {
+      await deleteVideoFromDb(video.id);
+    }
+
+    // Delete the project record itself.
+    const db = await openDatabase();
+    const transaction = db.transaction(PROJECT_STORE, "readwrite");
+    const store = transaction.objectStore(PROJECT_STORE);
+
+    await requestToPromise(store.delete(projectIdToDelete));
+
+    db.close();
+
+    setSelectedProjectId("");
+    setSavedVideos([]);
+    setCurrentSavedVideoId(null);
+    setTracks([]);
+    setActiveTrackId(null);
+
+    await refreshProjects();
+
+    setSaveStatus(`Deleted project: ${projectNameToDelete}`);
+  } catch (error) {
+    console.error(error);
+    setSaveStatus("Could not delete project. Check browser console.");
+  }
+}
 
   function createInitialTrack(): BacteriaTrack {
     return {
@@ -1523,6 +1582,14 @@ function renderSegmentVelocityGraph() {
   <button onClick={exportProjectExcel} disabled={!selectedProjectId || savedVideos.length === 0}>
     Export Project Excel
   </button>
+
+<button
+  className="danger-button"
+  onClick={deleteSelectedProject}
+  disabled={!selectedProjectId}
+>
+  Delete selected project
+</button>
 
   <button onClick={openBackupImportWindow}>Import backup</button>
 

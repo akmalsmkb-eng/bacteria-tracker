@@ -587,3 +587,18 @@ button:disabled {
 .hidden-backup-input {
   display: none;
 }
+
+.danger-button {
+  background: #7f1d1d;
+  color: #fee2e2;
+  border: 1px solid #b91c1c;
+}
+
+.danger-button:hover:not(:disabled) {
+  background: #991b1b;
+}
+
+.danger-button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}

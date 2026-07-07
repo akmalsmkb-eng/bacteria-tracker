@@ -1,5 +1,6 @@
 import { ChangeEvent, MouseEvent as ReactMouseEvent, useEffect, useRef, useState } from "react";
 import "./App.css";
+import JSZip from "jszip";
 
 
 type GuideOrientation = "vertical" | "horizontal";
@@ -539,6 +540,219 @@ URL.revokeObjectURL(url);
 
 setSaveStatus(`Project Excel exported: ${xlsFileName}`);
 }
+
+function seekVideoToTime(video: HTMLVideoElement, time: number) {
+  return new Promise<void>((resolve) => {
+    const targetTime = Math.min(Math.max(time, 0), video.duration || time);
+
+    if (Math.abs(video.currentTime - targetTime) < 0.001) {
+      resolve();
+      return;
+    }
+
+    const timeoutId = window.setTimeout(() => {
+      video.removeEventListener("seeked", handleSeeked);
+      resolve();
+    }, 1000);
+
+    const handleSeeked = () => {
+      window.clearTimeout(timeoutId);
+      video.removeEventListener("seeked", handleSeeked);
+      resolve();
+    };
+
+    video.addEventListener("seeked", handleSeeked);
+    video.currentTime = targetTime;
+  });
+}
+
+function safeDatasetFileName(value: string) {
+  return (
+    value
+      .replace(/\./g, "")
+      .replace(/[\\/:*?"<>|]+/g, "_")
+      .replace(/\s+/g, "_")
+      .trim() || "training_dataset"
+  );
+}
+
+function downloadBlob(blob: Blob, fileName: string) {
+  const url = URL.createObjectURL(blob);
+
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = fileName;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+
+  URL.revokeObjectURL(url);
+}
+
+async function exportCurrentVideoTrainingDataset() {
+  console.log("AI dataset export started");
+  setSaveStatus("AI dataset export started...");
+
+  const video = videoRef.current;
+
+  if (!video) {
+    setSaveStatus("No video loaded.");
+    return;
+  }
+
+  if (tracks.length === 0) {
+    setSaveStatus("No tracking points to export.");
+    return;
+  }
+
+  const allPoints = tracks.flatMap((track, trackIndex) =>
+    track.points.map((point, pointIndex) => ({
+      track,
+      trackNumber: trackIndex + 1,
+      point,
+      pointNumber: pointIndex + 1,
+    }))
+  );
+
+  if (allPoints.length === 0) {
+    setSaveStatus("No tracking points to export.");
+    return;
+  }
+
+  const nativeWidth = video.videoWidth;
+  const nativeHeight = video.videoHeight;
+
+  if (!nativeWidth || !nativeHeight) {
+    setSaveStatus("Native video size is not ready.");
+    return;
+  }
+
+  const zip = new JSZip();
+  const bacteriaFolder = zip.folder("bacteria");
+
+  if (!bacteriaFolder) {
+    setSaveStatus("Could not create bacteria folder.");
+    return;
+  }
+
+  const cropCanvas = document.createElement("canvas");
+  const cropContext = cropCanvas.getContext("2d");
+
+  const frameCanvas = document.createElement("canvas");
+  const frameContext = frameCanvas.getContext("2d");
+
+  if (!cropContext || !frameContext) {
+    setSaveStatus("Could not create export canvas.");
+    return;
+  }
+
+  const cropSize = 48;
+
+  cropCanvas.width = cropSize;
+  cropCanvas.height = cropSize;
+
+  frameCanvas.width = nativeWidth;
+  frameCanvas.height = nativeHeight;
+
+  const labelRows = [
+    [
+      "file_name",
+      "label",
+      "video_name",
+      "track_id",
+      "track_number",
+      "point_number",
+      "frame",
+      "time",
+      "xPx",
+      "yPx",
+      "native_x",
+      "native_y",
+      "crop_size",
+    ],
+  ];
+
+  const videoName =
+  savedVideos.find((savedVideo) => savedVideo.id === currentSavedVideoId)?.fileName ||
+  "current_video";
+
+  for (const item of allPoints.slice(0, 5)) {
+    const point = item.point;
+
+    await seekVideoToTime(video, point.time);
+
+    frameContext.drawImage(video, 0, 0, nativeWidth, nativeHeight);
+
+    const nativeX = (point.xPx * nativeWidth) / 1920;
+    const nativeY = (point.yPx * nativeHeight) / 1080;
+
+    const sourceX = Math.round(nativeX - cropSize / 2);
+    const sourceY = Math.round(nativeY - cropSize / 2);
+
+    cropContext.clearRect(0, 0, cropSize, cropSize);
+
+    cropContext.drawImage(
+      frameCanvas,
+      sourceX,
+      sourceY,
+      cropSize,
+      cropSize,
+      0,
+      0,
+      cropSize,
+      cropSize
+    );
+
+    const frameNumber = point.frame ?? Math.round(point.time * 25);
+
+    const fileName = `bacteria_${safeDatasetFileName(
+      videoName
+    )}_track_${item.trackNumber}_point_${item.pointNumber}_frame_${frameNumber}.png`;
+
+    const blob = await new Promise<Blob | null>((resolve) => {
+      cropCanvas.toBlob((result) => resolve(result), "image/png");
+    });
+
+    if (blob) {
+      bacteriaFolder.file(fileName, blob);
+
+      labelRows.push([
+        `bacteria/${fileName}`,
+        "bacteria",
+        videoName,
+        String(item.track.id),
+        String(item.trackNumber),
+        String(item.pointNumber),
+        String(frameNumber),
+        String(point.time),
+        String(point.xPx),
+        String(point.yPx),
+        String(nativeX),
+        String(nativeY),
+        String(cropSize),
+      ]);
+    }
+  }
+
+  const labelsCsv = labelRows
+    .map((row) =>
+      row
+        .map((cell) => `"${String(cell).replace(/"/g, '""')}"`)
+        .join(",")
+    )
+    .join("\n");
+
+  zip.file("labels.csv", labelsCsv);
+
+  const zipBlob = await zip.generateAsync({ type: "blob" });
+
+  const zipFileName = `${safeDatasetFileName(videoName)}_training_dataset.zip`;
+
+  downloadBlob(zipBlob, zipFileName);
+
+  setSaveStatus(`Training dataset exported with 5 test crops: ${zipFileName}`);
+}
+
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const backupInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -1582,6 +1796,13 @@ function renderSegmentVelocityGraph() {
   <button onClick={exportProjectExcel} disabled={!selectedProjectId || savedVideos.length === 0}>
     Export Project Excel
   </button>
+
+  <button
+  onClick={exportCurrentVideoTrainingDataset}
+  disabled={!videoUrl || tracks.length === 0}
+>
+  Export AI training dataset
+</button>
 
 <button
   className="danger-button"

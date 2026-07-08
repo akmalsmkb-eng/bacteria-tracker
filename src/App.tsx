@@ -410,6 +410,68 @@ function makeExcelWorkbookXml(sheets: { name: string; rows: any[][] }[]) {
 }
 
 function App() {
+
+  const [aiExportProgress, setAiExportProgress] = useState<number | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const backupInputRef = useRef<HTMLInputElement | null>(null);
+
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [selectedProjectId, setSelectedProjectId] = useState<string>("");
+  const [newProjectName, setNewProjectName] = useState<string>("E. coli");
+  const [savedVideos, setSavedVideos] = useState<SavedVideoRecord[]>([]);
+
+  const [videoUrl, setVideoUrl] = useState<string | null>(null);
+  const [currentVideoBlob, setCurrentVideoBlob] = useState<Blob | null>(null);
+  const [currentSavedVideoId, setCurrentSavedVideoId] = useState<string | null>(
+    null
+  );
+
+  const [fileName, setFileName] = useState<string>("");
+
+  const [fps, setFps] = useState<number>(25);
+  const [currentTime, setCurrentTime] = useState<number>(0);
+  const [isPlaying, setIsPlaying] = useState<boolean>(false);
+
+  const [sourceVideoSize, setSourceVideoSize] = useState({
+    width: 0,
+    height: 0,
+  });
+
+  const [zoom, setZoom] = useState<number>(1);
+  const [rotation, setRotation] = useState<number>(0);
+  const [panX, setPanX] = useState<number>(0);
+  const [panY, setPanY] = useState<number>(0);
+
+  const [guideGapPx, setGuideGapPx] = useState<number>(100);
+  const [guideOrientation, setGuideOrientation] =
+    useState<GuideOrientation>("vertical");
+
+  const [guideCenterX, setGuideCenterX] = useState<number>(
+    COMPOSITION_WIDTH / 2
+  );
+  const [guideCenterY, setGuideCenterY] = useState<number>(
+    COMPOSITION_HEIGHT / 2
+  );
+
+  const [trackingEnabled, setTrackingEnabled] = useState<boolean>(false);
+  const [tracks, setTracks] = useState<BacteriaTrack[]>([]);
+  const [activeTrackId, setActiveTrackId] = useState<string | null>(null);
+
+  const [saveStatus, setSaveStatus] = useState<string>("");
+
+  const activeTrack =
+    tracks.find((track) => track.id === activeTrackId) ?? null;
+
+  const selectedProject =
+    projects.find((project) => project.id === selectedProjectId) ?? null;
+
+  const safeGuideGapPx =
+    Number.isFinite(guideGapPx) && guideGapPx > 0 ? guideGapPx : 100;
+
+  const umPerPx = 20 / safeGuideGapPx;
+
+
+
   async function exportProjectExcel() {
   console.log("Export Project Excel clicked");
 
@@ -646,7 +708,7 @@ async function exportCurrentVideoTrainingDataset() {
     return;
   }
 
-  const cropSize = 48;
+  const cropSize = 64;
 
   cropCanvas.width = cropSize;
   cropCanvas.height = cropSize;
@@ -686,11 +748,8 @@ async function exportCurrentVideoTrainingDataset() {
         const nativeX = (point.xPx * nativeWidth) / 1920;
         const nativeY = (point.yPx * nativeHeight) / 1080;
 
-        const cropOffsetX = 0;
-        const cropOffsetY = 0;
-
-        const sourceX = Math.round(nativeX - cropSize / 2 + cropOffsetX);
-        const sourceY = Math.round(nativeY - cropSize / 2 + cropOffsetY);
+        const sourceX = Math.round(nativeX - cropSize / 2);
+        const sourceY = Math.round(nativeY - cropSize / 2);
 
     cropContext.clearRect(0, 0, cropSize, cropSize);
 
@@ -756,64 +815,6 @@ async function exportCurrentVideoTrainingDataset() {
   setSaveStatus(`Training dataset exported with 5 test crops: ${zipFileName}`);
 }
 
-  const videoRef = useRef<HTMLVideoElement | null>(null);
-  const backupInputRef = useRef<HTMLInputElement | null>(null);
-
-  const [projects, setProjects] = useState<Project[]>([]);
-  const [selectedProjectId, setSelectedProjectId] = useState<string>("");
-  const [newProjectName, setNewProjectName] = useState<string>("E. coli");
-  const [savedVideos, setSavedVideos] = useState<SavedVideoRecord[]>([]);
-
-  const [videoUrl, setVideoUrl] = useState<string | null>(null);
-  const [currentVideoBlob, setCurrentVideoBlob] = useState<Blob | null>(null);
-  const [currentSavedVideoId, setCurrentSavedVideoId] = useState<string | null>(
-    null
-  );
-
-  const [fileName, setFileName] = useState<string>("");
-
-  const [fps, setFps] = useState<number>(25);
-  const [currentTime, setCurrentTime] = useState<number>(0);
-  const [isPlaying, setIsPlaying] = useState<boolean>(false);
-
-  const [sourceVideoSize, setSourceVideoSize] = useState({
-    width: 0,
-    height: 0,
-  });
-
-  const [zoom, setZoom] = useState<number>(1);
-  const [rotation, setRotation] = useState<number>(0);
-  const [panX, setPanX] = useState<number>(0);
-  const [panY, setPanY] = useState<number>(0);
-
-  const [guideGapPx, setGuideGapPx] = useState<number>(100);
-  const [guideOrientation, setGuideOrientation] =
-    useState<GuideOrientation>("vertical");
-
-  const [guideCenterX, setGuideCenterX] = useState<number>(
-    COMPOSITION_WIDTH / 2
-  );
-  const [guideCenterY, setGuideCenterY] = useState<number>(
-    COMPOSITION_HEIGHT / 2
-  );
-
-  const [trackingEnabled, setTrackingEnabled] = useState<boolean>(false);
-  const [tracks, setTracks] = useState<BacteriaTrack[]>([]);
-  const [activeTrackId, setActiveTrackId] = useState<string | null>(null);
-
-  const [saveStatus, setSaveStatus] = useState<string>("");
-
-  const activeTrack =
-    tracks.find((track) => track.id === activeTrackId) ?? null;
-
-  const selectedProject =
-    projects.find((project) => project.id === selectedProjectId) ?? null;
-
-  const safeGuideGapPx =
-    Number.isFinite(guideGapPx) && guideGapPx > 0 ? guideGapPx : 100;
-
-  const umPerPx = 20 / safeGuideGapPx;
-
   async function refreshProjects() {
     const loadedProjects = await getAllProjectsFromDb();
     setProjects(loadedProjects);
@@ -822,6 +823,251 @@ async function exportCurrentVideoTrainingDataset() {
       setSelectedProjectId(loadedProjects[0].id);
     }
   }
+
+  function createVideoFromBlob(videoBlob: Blob) {
+  return new Promise<{
+    video: HTMLVideoElement;
+    objectUrl: string;
+  }>((resolve, reject) => {
+    const objectUrl = URL.createObjectURL(videoBlob);
+    const video = document.createElement("video");
+
+    video.preload = "auto";
+    video.muted = true;
+    video.src = objectUrl;
+
+    video.onloadedmetadata = () => {
+      resolve({ video, objectUrl });
+    };
+
+    video.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      reject(new Error("Could not load saved video."));
+    };
+  });
+}
+
+async function exportProjectTrainingDataset() {
+  if (!selectedProjectId) {
+    setSaveStatus("Select a project first.");
+    return;
+  }
+
+  if (savedVideos.length === 0) {
+    setSaveStatus("No saved videos in this project.");
+    return;
+  }
+
+  try {
+    setSaveStatus("Exporting project AI training dataset...");
+
+    const selectedProject = projects.find(
+      (project) => project.id === selectedProjectId
+    );
+
+    const projectName = selectedProject?.name ?? "project";
+
+    const zip = new JSZip();
+    const bacteriaFolder = zip.folder("bacteria");
+
+    if (!bacteriaFolder) {
+      setSaveStatus("Could not create bacteria folder.");
+      return;
+    }
+
+    const cropCanvas = document.createElement("canvas");
+    const cropContext = cropCanvas.getContext("2d");
+
+    const frameCanvas = document.createElement("canvas");
+    const frameContext = frameCanvas.getContext("2d");
+
+    if (!cropContext || !frameContext) {
+      setSaveStatus("Could not create export canvas.");
+      return;
+    }
+
+    const cropSize = 64;
+
+    cropCanvas.width = cropSize;
+    cropCanvas.height = cropSize;
+
+    const labelRows = [
+      [
+        "file_name",
+        "label",
+        "project_name",
+        "video_name",
+        "video_id",
+        "track_id",
+        "track_number",
+        "point_number",
+        "frame",
+        "time",
+        "xPx",
+        "yPx",
+        "native_x",
+        "native_y",
+        "crop_size",
+      ],
+    ];
+
+    let exportedCropCount = 0;
+
+    const totalPointCount = savedVideos.reduce((videoTotal, savedVideo) => {
+  return (
+    videoTotal +
+    savedVideo.tracks.reduce((trackTotal, track) => {
+      return trackTotal + track.points.length;
+    }, 0)
+  );
+}, 0);
+
+let processedPointCount = 0;
+
+setAiExportProgress(0);
+
+    for (const savedVideo of savedVideos) {
+      if (savedVideo.tracks.length === 0) {
+        continue;
+      }
+
+      const { video, objectUrl } = await createVideoFromBlob(savedVideo.videoBlob);
+
+      const nativeWidth = video.videoWidth || savedVideo.sourceVideoSize.width;
+      const nativeHeight = video.videoHeight || savedVideo.sourceVideoSize.height;
+
+      if (!nativeWidth || !nativeHeight) {
+        URL.revokeObjectURL(objectUrl);
+        continue;
+      }
+
+      frameCanvas.width = nativeWidth;
+      frameCanvas.height = nativeHeight;
+
+      const safeVideoName = safeDatasetFileName(savedVideo.fileName);
+      const videoFolder = bacteriaFolder.folder(safeVideoName);
+
+      if (!videoFolder) {
+        URL.revokeObjectURL(objectUrl);
+        continue;
+      }
+
+      for (let trackIndex = 0; trackIndex < savedVideo.tracks.length; trackIndex++) {
+        const track = savedVideo.tracks[trackIndex];
+
+        for (let pointIndex = 0; pointIndex < track.points.length; pointIndex++) {
+          const point = track.points[pointIndex];
+
+          processedPointCount++;
+
+          const progressPercent = Math.round(
+          (processedPointCount / totalPointCount) * 100
+          );
+
+          setAiExportProgress(progressPercent);
+
+          await new Promise((resolve) => setTimeout(resolve, 0));
+
+          await seekVideoToTime(video, point.time);
+
+          frameContext.drawImage(video, 0, 0, nativeWidth, nativeHeight);
+
+          const nativeX = (point.xPx * nativeWidth) / 1920;
+          const nativeY = (point.yPx * nativeHeight) / 1080;
+
+          const sourceX = Math.round(nativeX - cropSize / 2);
+          const sourceY = Math.round(nativeY - cropSize / 2);
+
+          cropContext.clearRect(0, 0, cropSize, cropSize);
+
+          cropContext.drawImage(
+            frameCanvas,
+            sourceX,
+            sourceY,
+            cropSize,
+            cropSize,
+            0,
+            0,
+            cropSize,
+            cropSize
+          );
+
+          const frameNumber =
+            point.frame ?? Math.round(point.time * savedVideo.fps);
+
+          const fileName = `bacteria_${safeVideoName}_track_${
+            trackIndex + 1
+          }_point_${pointIndex + 1}_frame_${frameNumber}.png`;
+
+          const blob = await new Promise<Blob | null>((resolve) => {
+            cropCanvas.toBlob((result) => resolve(result), "image/png");
+          });
+
+          if (!blob) {
+            continue;
+          }
+
+          videoFolder.file(fileName, blob);
+
+          labelRows.push([
+            `bacteria/${safeVideoName}/${fileName}`,
+            "bacteria",
+            projectName,
+            savedVideo.fileName,
+            savedVideo.id,
+            track.id,
+            String(trackIndex + 1),
+            String(pointIndex + 1),
+            String(frameNumber),
+            String(point.time),
+            String(point.xPx),
+            String(point.yPx),
+            String(nativeX),
+            String(nativeY),
+            String(cropSize),
+          ]);
+
+          exportedCropCount++;
+        }
+      }
+
+      URL.revokeObjectURL(objectUrl);
+    }
+
+    if (exportedCropCount === 0) {
+      setSaveStatus("No tracking points found in this project.");
+      return;
+    }
+
+    const labelsCsv = labelRows
+      .map((row) =>
+        row
+          .map((cell) => `"${String(cell).replace(/"/g, '""')}"`)
+          .join(",")
+      )
+      .join("\n");
+
+    zip.file("labels.csv", labelsCsv);
+
+    const zipBlob = await zip.generateAsync({ type: "blob" });
+
+    const zipFileName = `${safeDatasetFileName(
+      projectName
+    )}_project_training_dataset.zip`;
+
+    downloadBlob(zipBlob, zipFileName);
+
+    setAiExportProgress(null);
+
+    setSaveStatus(
+      `Project AI training dataset exported: ${zipFileName} (${exportedCropCount} crops)`
+    );
+  } catch (error) {
+    console.error("Project AI dataset export failed:", error);
+    setAiExportProgress(null);
+    setSaveStatus("Project AI dataset export failed. Check browser console.");
+  }
+}
 
   async function refreshSavedVideos(projectId: string) {
     if (!projectId) {
@@ -1795,6 +2041,28 @@ function renderSegmentVelocityGraph() {
   <button onClick={exportProjectBackup} disabled={!selectedProjectId}>
     Export project backup
   </button>
+
+  <button
+  onClick={exportProjectTrainingDataset}
+  disabled={!selectedProjectId || savedVideos.length === 0}
+>
+  Export Project AI Dataset
+</button>
+
+{aiExportProgress !== null && (
+  <div className="ai-export-progress">
+    <div className="ai-export-progress-label">
+      Exporting AI dataset: {aiExportProgress}%
+    </div>
+
+    <div className="ai-export-progress-bar">
+      <div
+        className="ai-export-progress-fill"
+        style={{ width: `${aiExportProgress}%` }}
+      />
+    </div>
+  </div>
+)}
 
   <button onClick={exportProjectExcel} disabled={!selectedProjectId || savedVideos.length === 0}>
     Export Project Excel

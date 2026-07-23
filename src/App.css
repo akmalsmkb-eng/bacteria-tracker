@@ -627,3 +627,47 @@ button:disabled {
   background: #22c55e;
   transition: width 0.2s ease;
 }
+/* Precision hold magnifier */
+.tracking-click-layer {
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.precision-lens {
+  position: absolute;
+  width: 220px;
+  height: 220px;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  border: 4px solid #facc15;
+  background: #030712;
+  box-shadow:
+    0 0 0 2px rgba(17, 24, 39, 0.95),
+    0 14px 35px rgba(0, 0, 0, 0.65);
+  overflow: visible;
+  pointer-events: none;
+  z-index: 30;
+}
+
+.precision-lens canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+  border-radius: 50%;
+}
+
+.precision-lens-label {
+  position: absolute;
+  left: 50%;
+  bottom: -34px;
+  transform: translateX(-50%);
+  white-space: nowrap;
+  padding: 6px 10px;
+  border-radius: 999px;
+  background: rgba(17, 24, 39, 0.95);
+  color: #facc15;
+  border: 1px solid #facc15;
+  font-size: 13px;
+  font-weight: bold;
+}

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { ChangeEvent, MouseEvent as ReactMouseEvent } from "react";
+import type { ChangeEvent, PointerEvent as ReactPointerEvent } from "react";
 import "./App.css";
 import JSZip from "jszip";
 
@@ -80,6 +80,9 @@ type ProjectBackupFile = {
 };
 const COMPOSITION_WIDTH = 1920;
 const COMPOSITION_HEIGHT = 1080;
+const PRECISION_HOLD_DELAY_MS = 250;
+const PRECISION_LENS_SIZE = 220;
+const PRECISION_LENS_ZOOM = 5;
 
 const DB_NAME = "bacteria-tracker-db";
 const DB_VERSION = 1;
@@ -457,6 +460,17 @@ function App() {
   const [trackingEnabled, setTrackingEnabled] = useState<boolean>(false);
   const [tracks, setTracks] = useState<BacteriaTrack[]>([]);
   const [activeTrackId, setActiveTrackId] = useState<string | null>(null);
+
+  const [precisionMode, setPrecisionMode] = useState(false);
+  const [precisionPoint, setPrecisionPoint] = useState<{
+    xPx: number;
+    yPx: number;
+  } | null>(null);
+
+  const precisionCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const precisionTimerRef = useRef<number | null>(null);
+  const precisionActiveRef = useRef(false);
+  const pointerStartRef = useRef<{ xPx: number; yPx: number } | null>(null);
 
   const [saveStatus, setSaveStatus] = useState<string>("");
 
@@ -1349,18 +1363,13 @@ if (typedPassword !== DELETE_PROJECT_PASSWORD) {
     setSaveStatus("Unsaved tracking changes. Press Save / update current video.");
   }
 
-  function handleTrackingClick(event: ReactMouseEvent<HTMLDivElement>) {
+  function addTrackingPoint(xPx: number, yPx: number) {
     if (!trackingEnabled) return;
     if (!videoRef.current) return;
     if (!activeTrackId) return;
 
     videoRef.current.pause();
     setIsPlaying(false);
-
-    const rect = event.currentTarget.getBoundingClientRect();
-
-    const xPx = event.clientX - rect.left;
-    const yPx = event.clientY - rect.top;
 
     const time = videoRef.current.currentTime;
     const frame = Math.round(time * fps);
@@ -1382,6 +1391,192 @@ if (typedPassword !== DELETE_PROJECT_PASSWORD) {
     );
 
     setSaveStatus("Unsaved tracking changes. Press Save / update current video.");
+  }
+
+  function clearPrecisionTimer() {
+    if (precisionTimerRef.current !== null) {
+      window.clearTimeout(precisionTimerRef.current);
+      precisionTimerRef.current = null;
+    }
+  }
+
+  function getTrackingPointerPosition(
+    event: ReactPointerEvent<HTMLDivElement>
+  ) {
+    const rect = event.currentTarget.getBoundingClientRect();
+
+    const xPx = Math.min(
+      COMPOSITION_WIDTH,
+      Math.max(0, event.clientX - rect.left)
+    );
+    const yPx = Math.min(
+      COMPOSITION_HEIGHT,
+      Math.max(0, event.clientY - rect.top)
+    );
+
+    return { xPx, yPx };
+  }
+
+  function drawPrecisionMagnifier(xPx: number, yPx: number) {
+    const canvas = precisionCanvasRef.current;
+    const video = videoRef.current;
+
+    if (!canvas || !video || !video.videoWidth || !video.videoHeight) return;
+
+    const deviceScale = window.devicePixelRatio || 1;
+    const canvasPixelSize = Math.round(PRECISION_LENS_SIZE * deviceScale);
+
+    if (canvas.width !== canvasPixelSize || canvas.height !== canvasPixelSize) {
+      canvas.width = canvasPixelSize;
+      canvas.height = canvasPixelSize;
+    }
+
+    const context = canvas.getContext("2d");
+    if (!context) return;
+
+    context.setTransform(deviceScale, 0, 0, deviceScale, 0, 0);
+    context.clearRect(0, 0, PRECISION_LENS_SIZE, PRECISION_LENS_SIZE);
+
+    const lensCenter = PRECISION_LENS_SIZE / 2;
+    const compositionCenterX = COMPOSITION_WIDTH / 2;
+    const compositionCenterY = COMPOSITION_HEIGHT / 2;
+
+    const containScale = Math.min(
+      COMPOSITION_WIDTH / video.videoWidth,
+      COMPOSITION_HEIGHT / video.videoHeight
+    );
+
+    const videoDrawWidth = video.videoWidth * containScale;
+    const videoDrawHeight = video.videoHeight * containScale;
+    const videoDrawX = (COMPOSITION_WIDTH - videoDrawWidth) / 2;
+    const videoDrawY = (COMPOSITION_HEIGHT - videoDrawHeight) / 2;
+
+    context.save();
+    context.beginPath();
+    context.arc(lensCenter, lensCenter, lensCenter - 4, 0, Math.PI * 2);
+    context.clip();
+
+    context.translate(
+      lensCenter - xPx * PRECISION_LENS_ZOOM,
+      lensCenter - yPx * PRECISION_LENS_ZOOM
+    );
+    context.scale(PRECISION_LENS_ZOOM, PRECISION_LENS_ZOOM);
+
+    context.translate(
+      compositionCenterX + panX,
+      compositionCenterY + panY
+    );
+    context.rotate((rotation * Math.PI) / 180);
+    context.scale(zoom, zoom);
+    context.translate(-compositionCenterX, -compositionCenterY);
+
+    context.drawImage(
+      video,
+      videoDrawX,
+      videoDrawY,
+      videoDrawWidth,
+      videoDrawHeight
+    );
+
+    context.restore();
+
+    context.strokeStyle = "rgba(255, 255, 255, 0.95)";
+    context.lineWidth = 1;
+    context.beginPath();
+    context.moveTo(lensCenter - 18, lensCenter);
+    context.lineTo(lensCenter + 18, lensCenter);
+    context.moveTo(lensCenter, lensCenter - 18);
+    context.lineTo(lensCenter, lensCenter + 18);
+    context.stroke();
+
+    context.fillStyle = "rgba(250, 204, 21, 0.95)";
+    context.beginPath();
+    context.arc(lensCenter, lensCenter, 2.5, 0, Math.PI * 2);
+    context.fill();
+  }
+
+  function resetPrecisionInteraction() {
+    clearPrecisionTimer();
+    precisionActiveRef.current = false;
+    pointerStartRef.current = null;
+    setPrecisionMode(false);
+    setPrecisionPoint(null);
+  }
+
+  function handleTrackingPointerDown(
+    event: ReactPointerEvent<HTMLDivElement>
+  ) {
+    if (!trackingEnabled) return;
+    if (!videoRef.current) return;
+    if (!activeTrackId) return;
+
+    event.preventDefault();
+    event.currentTarget.setPointerCapture(event.pointerId);
+
+    videoRef.current.pause();
+    setIsPlaying(false);
+
+    const position = getTrackingPointerPosition(event);
+
+    pointerStartRef.current = position;
+    precisionActiveRef.current = false;
+    setPrecisionPoint(position);
+
+    clearPrecisionTimer();
+
+    precisionTimerRef.current = window.setTimeout(() => {
+      precisionActiveRef.current = true;
+      setPrecisionMode(true);
+      setPrecisionPoint(position);
+
+      window.requestAnimationFrame(() => {
+        drawPrecisionMagnifier(position.xPx, position.yPx);
+      });
+    }, PRECISION_HOLD_DELAY_MS);
+  }
+
+  function handleTrackingPointerMove(
+    event: ReactPointerEvent<HTMLDivElement>
+  ) {
+    if (!pointerStartRef.current || !precisionActiveRef.current) return;
+
+    event.preventDefault();
+
+    const position = getTrackingPointerPosition(event);
+    setPrecisionPoint(position);
+    drawPrecisionMagnifier(position.xPx, position.yPx);
+  }
+
+  function handleTrackingPointerUp(
+    event: ReactPointerEvent<HTMLDivElement>
+  ) {
+    if (!pointerStartRef.current) return;
+
+    event.preventDefault();
+    clearPrecisionTimer();
+
+    const releasePosition = getTrackingPointerPosition(event);
+    const finalPosition = precisionActiveRef.current
+      ? releasePosition
+      : pointerStartRef.current;
+
+    addTrackingPoint(finalPosition.xPx, finalPosition.yPx);
+
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+
+    resetPrecisionInteraction();
+  }
+
+  function handleTrackingPointerCancel(
+    event: ReactPointerEvent<HTMLDivElement>
+  ) {
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+
+    resetPrecisionInteraction();
   }
 
   function undoLastPoint() {
@@ -2403,8 +2598,31 @@ function renderSegmentVelocityGraph() {
                       ? "tracking-click-layer enabled"
                       : "tracking-click-layer"
                   }
-                  onClick={handleTrackingClick}
+                  onPointerDown={handleTrackingPointerDown}
+                  onPointerMove={handleTrackingPointerMove}
+                  onPointerUp={handleTrackingPointerUp}
+                  onPointerCancel={handleTrackingPointerCancel}
                 />
+
+                {precisionMode && precisionPoint && (
+                  <div
+                    className="precision-lens"
+                    style={{
+                      left: `${Math.min(
+                        COMPOSITION_WIDTH - PRECISION_LENS_SIZE / 2 - 12,
+                        Math.max(PRECISION_LENS_SIZE / 2 + 12, precisionPoint.xPx)
+                      )}px`,
+                      top: `${
+                        precisionPoint.yPx > PRECISION_LENS_SIZE + 90
+                          ? precisionPoint.yPx - PRECISION_LENS_SIZE / 2 - 90
+                          : precisionPoint.yPx + PRECISION_LENS_SIZE / 2 + 90
+                      }px`,
+                    }}
+                  >
+                    <canvas ref={precisionCanvasRef} />
+                    <div className="precision-lens-label">Precision mode</div>
+                  </div>
+                )}
 
                 {tracks.map((track) =>
                   track.points.map((point) => (

@@ -273,7 +273,7 @@ h3 {
 
 .active-marker {
   background: transparent;
-  border: 2px solid rgba(56, 189, 248, 0.95);
+  border: 0.5px solid rgba(56, 189, 248, 0.95);
 }
 
 .active-marker::after {
